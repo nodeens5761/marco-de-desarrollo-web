@@ -2,6 +2,7 @@
 <html lang="es">
 
 <head>
+<link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="48x48" href="/img/agromarket-favicon.png">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>AgroMarketPeru · Acceso</title>
@@ -16,7 +17,7 @@
         <div class="card border-0 soft-shadow auth-card mx-auto">
             <div class="card-body p-4 p-md-5">
                 <div id="urlAlert"></div>
-                <div class="text-center mb-4"><span class="badge text-bg-success mb-2">Cuenta AgroMarketPeru</span>
+                <div class="text-center mb-4"><img class="auth-brand-logo mb-3" src="/img/agromarket-logo.png" alt="AgroMarketPeru"><br><span class="badge text-bg-success mb-2">Cuenta AgroMarketPeru</span>
                     <h1 class="h3">Inicia sesión para desbloquear más funciones</h1>
                     <p class="text-secondary">El catálogo es público; carrito, alertas, compras y perfil requieren una
                         cuenta.</p>
@@ -69,13 +70,12 @@
                     <div id="alertList" class="mt-3"></div>
                 </section>
                 <section id="viewAdmin" class="d-none pt-4">
-                    <div class="alert alert-dark">El registro de administradores está bloqueado. Usa las credenciales
-                        entregadas por el proyecto.</div>
+                    <div class="alert alert-dark">Acceso exclusivo para administradores.</div>
                     <form id="adminForm" novalidate>
                         <div class="mb-3"><label class="form-label">Usuario</label><input id="adminUser"
-                                class="form-control" required placeholder="ADMIN"></div>
+                                class="form-control" required></div>
                         <div class="mb-3"><label class="form-label">Contraseña</label><input id="adminPass"
-                                type="password" class="form-control" required placeholder="admin123"></div><button
+                                type="password" class="form-control" required></div><button
                             class="btn btn-dark w-100">Entrar al panel</button>
                     </form>
                 </section>

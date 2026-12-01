@@ -1,1 +1,2 @@
-.product-card{transition:transform .2s,box-shadow .2s}.product-card:hover{transform:translateY(-3px);box-shadow:0 .75rem 1.5rem rgba(0,0,0,.08)!important}.product-card img{object-fit:cover}.product-card .border{border-color:#e7ece8!important}.product-card .btn-sm{white-space:nowrap}
+.offers{display:grid;gap:.5rem}.offer-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.25rem .5rem;padding:.5rem .65rem;border:1px solid #e7ece8;border-radius:.65rem;background:#fff}.offer-best{border-color:#198754;background:#f3faf5}
+.offer-info{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}.offer-store{font-weight:600}.offer-price{text-align:right}.offer-actions{grid-column:1 / -1;display:flex;gap:.35rem}.offer-actions .btn:first-child{flex:1}

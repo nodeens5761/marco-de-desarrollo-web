@@ -1,12 +1,14 @@
 package pe.agromarketperu.service;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
@@ -22,6 +24,7 @@ import pe.agromarketperu.scraping.ScrapedOffer;
 @Service
 public class ProductService {
     private static final List<String> TIENDAS = List.of("Plaza Vea", "Tottus", "Metro");
+    private static final List<String> ORIGENES_VALIDOS = List.of("SCRAPING", "MANUAL");
     private final ProductRepository products;
     private final PriceHistoryRepository history;
 
@@ -31,41 +34,55 @@ public class ProductService {
     }
 
     public List<Product> all() {
-        return products.findAllByOrderByNombreAscTiendaAsc().stream().filter(p -> TIENDAS.contains(p.getTienda())).toList();
+        return products.findAllByOrderByNombreAscTiendaAsc().stream()
+                .filter(this::isCatalogRecord)
+                .toList();
     }
 
     public Product one(int id) {
         Product p = products.findById(id).orElse(null);
-        return p != null && TIENDAS.contains(p.getTienda()) ? p : null;
+        return p != null && isCatalogRecord(p) ? p : null;
     }
 
     public List<PriceHistory> history(int id) {
         return history.findByProducto_IdOrderByRegistradoEnAsc(id);
     }
 
-    private List<Product> offersForDisplay() {
-        List<Product> stored = all();
-        List<Product> scraped = stored.stream().filter(p -> "SCRAPING".equals(p.getOrigen())).toList();
-        return scraped.isEmpty() ? stored.stream().filter(p -> "DEMO".equals(p.getOrigen())).toList() : scraped;
-    }
-
     public List<ProductGroup> groups() {
-        Map<String, List<Product>> grouped = new LinkedHashMap<>();
-        for (Product p : offersForDisplay()) {
-            String key = p.getClaveComparable() == null || p.getClaveComparable().isBlank() ? ProductComparisonKey.fromName(p.getNombre()) : p.getClaveComparable();
-            grouped.computeIfAbsent(key, k -> new ArrayList<>()).add(p);
+        Map<GroupKey, Map<String, Product>> grouped = new LinkedHashMap<>();
+        for (Product p : all()) {
+            String key = p.getClaveComparable() == null || p.getClaveComparable().isBlank()
+                    ? ProductComparisonKey.fromName(p.getNombre()) : p.getClaveComparable();
+            String unit = normalizeUnit(p.getUnidadPrecio());
+            Map<String, Product> byStore = grouped.computeIfAbsent(new GroupKey(key, unit), k -> new LinkedHashMap<>());
+            String storeKey = p.getTienda().toLowerCase(Locale.ROOT);
+            byStore.merge(storeKey, p, ProductService::newerOffer);
         }
         return grouped.entrySet().stream().map(entry -> {
-            List<Product> offers = entry.getValue().stream().sorted(Comparator.comparing(Product::getPrecio)).toList();
+            List<Product> offers = entry.getValue().values().stream()
+                    .sorted(Comparator.comparing(Product::getPrecio)).toList();
             Product sample = offers.get(0);
-            return new ProductGroup(entry.getKey(), ProductComparisonKey.displayName(entry.getKey(), sample.getNombre()), sample.getCategoria(), sample.getImagen(), offers);
+            return new ProductGroup(entry.getKey().key(), ProductComparisonKey.displayName(entry.getKey().key(), sample.getNombre()),
+                    sample.getCategoria(), sample.getImagen(), entry.getKey().unit(), offers);
         }).sorted(Comparator.comparing(ProductGroup::getNombre)).toList();
+    }
+
+    private static Product newerOffer(Product current, Product candidate) {
+        Comparator<Product> byUpdate = Comparator
+                .comparing(Product::getFechaActualizacion, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(Product::getId, Comparator.nullsFirst(Comparator.naturalOrder()));
+        return byUpdate.compare(candidate, current) > 0 ? candidate : current;
     }
 
     @Transactional
     public Product create(Product p) {
+        validateRealSource(p);
         p.setClaveComparable(ProductComparisonKey.fromName(p.getNombre()));
-        if (products.findFirstByClaveComparableAndTiendaIgnoreCase(p.getClaveComparable(), p.getTienda()).isPresent())
+        p.setUnidadPrecio(normalizeUnit(p.getUnidadPrecio()));
+        boolean sameComparable = !products.findByClaveComparableAndTiendaIgnoreCaseAndUnidadPrecioIgnoreCase(
+                p.getClaveComparable(), p.getTienda(), p.getUnidadPrecio()).isEmpty();
+        boolean sameName = products.findFirstByNombreIgnoreCaseAndTiendaIgnoreCase(p.getNombre(), p.getTienda()).isPresent();
+        if (sameComparable || sameName)
             throw new IllegalArgumentException("Ya existe una oferta de ese producto para esa tienda");
         p.setOrigen("MANUAL");
         p.setFechaActualizacion(LocalDateTime.now().withNano(0));
@@ -77,22 +94,30 @@ public class ProductService {
     @Transactional
     public Product update(int id, Product changes) {
         Product current = products.findById(id).orElseThrow(() -> new IllegalArgumentException("Producto no encontrado"));
+        validateRealSource(changes);
         if ("SCRAPING".equals(current.getOrigen()))
             throw new IllegalArgumentException("Las ofertas obtenidas del supermercado son de solo lectura; usa Actualizar precios.");
-        Optional<Product> duplicate = products.findFirstByClaveComparableAndTiendaIgnoreCase(ProductComparisonKey.fromName(changes.getNombre()), changes.getTienda());
-        if (duplicate.isPresent() && !duplicate.get().getId().equals(id)) throw new IllegalArgumentException("Ya existe una oferta de ese producto para esa tienda");
+        Optional<Product> duplicate = products.findByClaveComparableAndTiendaIgnoreCaseAndUnidadPrecioIgnoreCase(
+                ProductComparisonKey.fromName(changes.getNombre()), changes.getTienda(), normalizeUnit(changes.getUnidadPrecio()))
+                .stream().filter(p -> !p.getId().equals(id)).findFirst();
+        Optional<Product> sameName = products.findFirstByNombreIgnoreCaseAndTiendaIgnoreCase(
+                changes.getNombre(), changes.getTienda()).filter(p -> !p.getId().equals(id));
+        if (duplicate.isPresent() || sameName.isPresent())
+            throw new IllegalArgumentException("Ya existe una oferta de ese producto para esa tienda");
         BigDecimal oldPrice = current.getPrecio();
+        String oldUnit = normalizeUnit(current.getUnidadPrecio());
         current.setNombre(changes.getNombre());
         current.setCategoria(changes.getCategoria());
         current.setTienda(changes.getTienda());
         current.setPrecio(changes.getPrecio());
         current.setImagen(changes.getImagen());
         current.setUrl(changes.getUrl());
+        current.setUnidadPrecio(normalizeUnit(changes.getUnidadPrecio()));
         current.setClaveComparable(ProductComparisonKey.fromName(changes.getNombre()));
         current.setOrigen("MANUAL");
         current.setFechaActualizacion(LocalDateTime.now().withNano(0));
         Product saved = products.saveAndFlush(current);
-        if (oldPrice == null || oldPrice.compareTo(saved.getPrecio()) != 0) addHistory(saved, saved.getPrecio());
+        if (oldPrice == null || oldPrice.compareTo(saved.getPrecio()) != 0 || !oldUnit.equals(saved.getUnidadPrecio())) addHistory(saved, saved.getPrecio());
         return saved;
     }
 
@@ -107,25 +132,31 @@ public class ProductService {
     @Transactional
     public UpsertResult upsertScraped(ScrapedOffer offer) {
         String key = ProductComparisonKey.fromName(offer.nombre());
-        Product p = products.findFirstByClaveComparableAndTiendaIgnoreCase(key, offer.tienda())
-                .or(() -> products.findFirstByNombreIgnoreCaseAndTiendaIgnoreCase(offer.nombre(), offer.tienda()))
-                .orElse(null);
+        String unit = normalizeUnit(offer.unidadPrecio());
+        Product p = products.findByClaveComparableAndTiendaIgnoreCaseAndUnidadPrecioIgnoreCase(
+                        key, offer.tienda(), unit).stream().max(ProductService::compareUpdateDate)
+                .orElseGet(() -> products.findByNombreIgnoreCaseAndTiendaIgnoreCaseAndUnidadPrecioIgnoreCase(
+                        offer.nombre(), offer.tienda(), unit).stream().max(ProductService::compareUpdateDate)
+                        .orElseGet(() -> products.findFirstByNombreIgnoreCaseAndTiendaIgnoreCase(
+                                offer.nombre(), offer.tienda()).orElse(null)));
         boolean created = p == null;
         if (created) {
-            p = new Product(offer.nombre(), offer.categoria(), offer.tienda(), offer.precio(), offer.imagen(), offer.url(), key, "SCRAPING");
+            p = new Product(offer.nombre(), offer.categoria(), offer.tienda(), offer.precio(), offer.imagen(), offer.url(), unit, key, "SCRAPING");
             p.setFechaActualizacion(LocalDateTime.now().withNano(0));
             p = products.saveAndFlush(p);
             addHistory(p, offer.precio());
             return new UpsertResult(true, true, true);
         }
         BigDecimal oldPrice = p.getPrecio();
-        boolean changed = oldPrice == null || oldPrice.compareTo(offer.precio()) != 0;
+        String oldUnit = normalizeUnit(p.getUnidadPrecio());
+        boolean changed = oldPrice == null || oldPrice.compareTo(offer.precio()) != 0 || !oldUnit.equals(unit);
         boolean firstRealScrape = !"SCRAPING".equals(p.getOrigen());
         p.setNombre(offer.nombre());
         p.setClaveComparable(key);
         p.setCategoria(offer.categoria());
         p.setImagen(offer.imagen());
         p.setUrl(offer.url());
+        p.setUnidadPrecio(unit);
         p.setOrigen("SCRAPING");
         p.setFechaActualizacion(LocalDateTime.now().withNano(0));
         p.setPrecio(offer.precio());
@@ -137,31 +168,81 @@ public class ProductService {
         return new UpsertResult(false, changed, add);
     }
 
+    private static int compareUpdateDate(Product left, Product right) {
+        Comparator<Product> byUpdate = Comparator
+                .comparing(Product::getFechaActualizacion, Comparator.nullsFirst(Comparator.naturalOrder()))
+                .thenComparing(Product::getId, Comparator.nullsFirst(Comparator.naturalOrder()));
+        return byUpdate.compare(left, right);
+    }
+
+    @Transactional
+    public int updateImage(String key, String image) {
+        List<Product> rows = products.findByClaveComparable(key);
+        rows.forEach(p -> p.setImagen(image));
+        products.saveAll(rows);
+        return rows.size();
+    }
+
     @Transactional
     public void initializeCatalog() {
+        List<Product> legacy = new ArrayList<>();
         for (Product p : products.findAll()) {
             if (!TIENDAS.contains(p.getTienda())) continue;
+            if (p.getOrigen() == null || !ORIGENES_VALIDOS.contains(p.getOrigen())) {
+                legacy.add(p);
+                continue;
+            }
             boolean changed = false;
             String key = ProductComparisonKey.fromName(p.getNombre());
-            if (p.getClaveComparable() == null || p.getClaveComparable().isBlank()) { p.setClaveComparable(key); changed = true; }
-            if (p.getOrigen() == null || p.getOrigen().isBlank()) { p.setOrigen("DEMO"); changed = true; }
+            if (!key.equals(p.getClaveComparable())) { p.setClaveComparable(key); changed = true; }
+            if (p.getUnidadPrecio() == null || p.getUnidadPrecio().isBlank()) { p.setUnidadPrecio("UN"); changed = true; }
             if (changed) products.save(p);
         }
-        List<Seed> seeds = seeds();
-        String[] stores = {"Plaza Vea", "Tottus", "Metro"};
-        for (Seed seed : seeds) {
-            for (int i = 0; i < stores.length; i++) {
-                String store = stores[i];
-                Optional<Product> match = products.findFirstByClaveComparableAndTiendaIgnoreCase(seed.key(), store);
-                if (match.isEmpty()) match = products.findFirstByNombreIgnoreCaseAndTiendaIgnoreCase(seed.name(), store);
-                if (match.isPresent()) continue;
-                Product p = new Product(seed.name(), seed.category(), store, seed.prices().get(i), seed.image(), seed.urls().get(i), seed.key(), "DEMO");
-                Product saved = products.saveAndFlush(p);
-                addHistory(saved, saved.getPrecio());
-            }
-        }
+        if (!legacy.isEmpty()) products.deleteAll(legacy);
+
         for (Product p : products.findAll()) {
-            if (TIENDAS.contains(p.getTienda()) && history.findByProducto_IdOrderByRegistradoEnAsc(p.getId()).isEmpty()) addHistory(p, p.getPrecio());
+            if (TIENDAS.contains(p.getTienda()) && ORIGENES_VALIDOS.contains(p.getOrigen())
+                    && history.findByProducto_IdOrderByRegistradoEnAsc(p.getId()).isEmpty()) addHistory(p, p.getPrecio());
+        }
+    }
+
+    private boolean isCatalogRecord(Product p) {
+        if (p == null || !TIENDAS.contains(p.getTienda()) || !ORIGENES_VALIDOS.contains(p.getOrigen())) return false;
+        if (p.getPrecio() == null || p.getPrecio().signum() <= 0) return false;
+        if (p.getImagen() == null || !p.getImagen().startsWith("https://")) return false;
+        String image = p.getImagen().toLowerCase(Locale.ROOT);
+        if (image.contains("placeholder") || image.contains("no-image") || image.contains("sin-imagen") || image.contains("unsplash")) return false;
+        return isOfficialProductUrl(p.getUrl(), p.getTienda());
+    }
+
+    private void validateRealSource(Product p) {
+        if (p == null || p.getImagen() == null || !p.getImagen().startsWith("https://"))
+            throw new IllegalArgumentException("El producto debe tener una fotografía real en HTTPS");
+        String image = p.getImagen().toLowerCase(Locale.ROOT);
+        if (image.contains("placeholder") || image.contains("no-image") || image.contains("sin-imagen") || image.contains("unsplash"))
+            throw new IllegalArgumentException("No se permiten imágenes de ejemplo o de relleno");
+        if (!isOfficialProductUrl(p.getUrl(), p.getTienda()))
+            throw new IllegalArgumentException("El enlace debe dirigir a la ficha de un producto de Plaza Vea, Tottus o Metro");
+    }
+
+    private boolean isOfficialProductUrl(String value, String store) {
+        if (value == null || value.isBlank()) return false;
+        try {
+            URI uri = URI.create(value);
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            boolean officialHost = switch (store == null ? "" : store) {
+                case "Plaza Vea" -> host.equals("plazavea.com.pe") || host.endsWith(".plazavea.com.pe");
+                case "Tottus" -> host.equals("tottus.com.pe") || host.endsWith(".tottus.com.pe");
+                case "Metro" -> host.equals("metro.pe") || host.endsWith(".metro.pe");
+                default -> false;
+            };
+            if (!officialHost) return false;
+            if ("Tottus".equals(store)) return path.contains("/articulo/") || path.contains("/product/");
+            return path.endsWith("/p") || path.endsWith("/p/");
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -172,29 +253,12 @@ public class ProductService {
         history.save(new PriceHistory(p, price, date));
     }
 
+    private static String normalizeUnit(String unit) {
+        if (unit == null || unit.isBlank()) return "UN";
+        String value = unit.trim().toUpperCase();
+        return value.equals("KG") || value.equals("KILO") || value.equals("KILOGRAMO") ? "KG" : "UN";
+    }
+
+    private record GroupKey(String key, String unit) {}
     public record UpsertResult(boolean created, boolean priceChanged, boolean historyAdded) {}
-    private record Seed(String key, String name, String category, List<BigDecimal> prices, String image, List<String> urls) {}
-
-    private List<Seed> seeds() {
-        return List.of(
-            seed("arroz-costeno-5kg", "Arroz Extra Costeño Bolsa 5 kg", "Abarrotes", "21.50,22.90,23.70", "https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=700&q=80", "/arroz-extra-costeno-bolsa-5kg/p", "/tottus-pe/articulo/113707306/arroz-extra-costeno-5-kg", "/arroz-extra-costeno-5kg-14974-2/p"),
-            seed("arroz-superior-costeno-5kg", "Arroz Superior Costeño 5 kg", "Abarrotes", "23.90,19.90,20.90", "https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=700&q=80", "/abarrotes/arroz", "/tottus-pe/articulo/113709634/arroz-superior-costeno-5-kg/113709635", "/colecciones/arroz"),
-            seed("aceite-primor-900ml", "Aceite Vegetal Primor Clásico 900 ml", "Abarrotes", "9.50,8.70,9.20", "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=700&q=80", "/abarrotes/aceite/vegetal/aceite", "/tottus-pe/lista/CATG16817/Aceite", "/colecciones/aceite-primor/"),
-            seed("aceite-primor-1800ml", "Aceite Vegetal Primor Clásico 1.8 L", "Abarrotes", "17.90,16.80,17.50", "https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=700&q=80", "/abarrotes/aceite/vegetal/aceite", "/tottus-pe/lista/CATG16817/Aceite", "/colecciones/aceite-primor/"),
-            seed("leche-gloria-sixpack-390g", "Leche Gloria Evaporada Sixpack 390 g", "Lácteos", "24.50,21.50,21.90", "https://images.unsplash.com/photo-1563636619-e9143da7973b?auto=format&fit=crop&w=700&q=80", "/lacteos-y-huevos/leche/gloria/leches", "/tottus-pe/lista/CATG16782/Leches", "/colecciones/leche-gloria/"),
-            seed("leche-gloria-pack3-946ml", "Leche UHT Gloria Pack 3 x 946 ml", "Lácteos", "17.90,16.20,16.90", "https://images.unsplash.com/photo-1563636619-e9143da7973b?auto=format&fit=crop&w=700&q=80", "/lacteos-y-huevos/leche/gloria/leches", "/tottus-pe/seleccion/lecheuht", "/colecciones/leche-gloria/"),
-            seed("azucar-rubia-1kg", "Azúcar Rubia Bolsa 1 kg", "Abarrotes", "4.50,4.20,4.30", "https://images.unsplash.com/photo-1581441363689-1f3c3c414635?auto=format&fit=crop&w=700&q=80", "/", "/", "/"),
-            seed("fideos-spaghetti-500g", "Fideos Spaghetti 500 g", "Abarrotes", "3.80,3.50,3.70", "https://images.unsplash.com/photo-1551462147-ff29053bfc14?auto=format&fit=crop&w=700&q=80", "/", "/", "/"),
-            seed("lenteja-500g", "Lentejas Bolsa 500 g", "Abarrotes", "5.90,5.50,5.80", "https://images.unsplash.com/photo-1515543904379-3d757afe72e4?auto=format&fit=crop&w=700&q=80", "/", "/", "/"),
-            seed("atun-aceite-170g", "Atún en Aceite Lata 170 g", "Abarrotes", "5.90,5.50,5.80", "https://images.unsplash.com/photo-1589985270826-4b7bb135bc9d?auto=format&fit=crop&w=700&q=80", "/", "/", "/"),
-            seed("papa-blanca-1kg", "Papa Blanca 1 kg", "Frutas y Verduras", "3.80,2.59,3.20", "https://images.unsplash.com/photo-1518977676601-b53f82aba655?auto=format&fit=crop&w=700&q=80", "/", "/", "/"),
-            seed("platano-seda-1kg", "Plátano de Seda 1 kg", "Frutas y Verduras", "5.50,5.90,5.20", "https://images.unsplash.com/photo-1571771894821-ce9b6c11b08e?auto=format&fit=crop&w=700&q=80", "/", "/", "/"),
-            seed("huevos-15", "Huevos Pardos Paquete 15 unidades", "Lácteos", "10.90,10.50,11.20", "https://images.unsplash.com/photo-1518569656558-1f25e69d93d7?auto=format&fit=crop&w=700&q=80", "/", "/", "/")
-        );
-    }
-
-    private Seed seed(String key, String name, String category, String prices, String image, String pve, String tottus, String metro) {
-        String[] values = prices.split(",");
-        return new Seed(key, name, category, List.of(new BigDecimal(values[0]), new BigDecimal(values[1]), new BigDecimal(values[2])), image, List.of("https://www.plazavea.com.pe" + pve, "https://www.tottus.com.pe" + tottus, "https://www.metro.pe" + metro));
-    }
 }

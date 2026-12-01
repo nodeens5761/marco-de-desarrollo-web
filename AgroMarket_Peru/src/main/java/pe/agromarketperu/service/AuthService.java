@@ -17,7 +17,7 @@ public class AuthService {
 
     public void register(String nombre,String correo,String password){
         if(nombre==null||correo==null||password==null||nombre.isBlank()||correo.isBlank()||password.isBlank())throw new IllegalArgumentException("Completa los campos");
-        try{db.update("INSERT INTO usuarios(nombre,correo,password_hash,rol) VALUES(?,?,?,'user')",nombre.trim(),correo.trim().toLowerCase(),passwords.hash(password));}
+        try{db.update("INSERT INTO usuarios(nombre,correo,password_hash,rol,created_at) VALUES(?,?,?,'user',CURRENT_TIMESTAMP)",nombre.trim(),correo.trim().toLowerCase(),passwords.hash(password));}
         catch(Exception e){if(e.getMessage()!=null&&e.getMessage().contains("Duplicate"))throw new IllegalArgumentException("El correo ya está registrado");throw e;}
     }
 
