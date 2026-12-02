@@ -42,17 +42,20 @@ public class Product {
     @NotNull @DecimalMin(value = "0.01", message = "El precio debe ser mayor que cero") @Digits(integer = 8, fraction = 2)
     @Column(nullable = false, precision = 10, scale = 2)
     private BigDecimal precio;
-    @NotBlank @Size(max = 500) @Pattern(regexp = "https?://.+", message = "La imagen debe ser una URL http o https")
+    @NotBlank @Size(max = 500) @Pattern(regexp = "https://.+", message = "La imagen debe ser una URL HTTPS de la tienda o de su CDN")
     @Column(nullable = false, length = 500)
     private String imagen;
     @NotBlank @Size(max = 500) @Pattern(regexp = "https?://.+", message = "El enlace debe ser una URL http o https")
     @Column(nullable = false, length = 500)
     private String url;
+    @NotBlank @Pattern(regexp = "UN|KG", message = "La unidad debe ser UN o KG")
+    @Column(name = "unidad_precio", nullable = false, length = 10, columnDefinition = "varchar(10) not null default 'UN'")
+    private String unidadPrecio = "UN";
     @Size(max = 220)
     @Column(name = "clave_comparable", length = 220)
     private String claveComparable;
     @Column(nullable = false, length = 20)
-    private String origen = "DEMO";
+    private String origen = "SCRAPING";
     @Column(name = "fecha_actualizacion")
     private LocalDateTime fechaActualizacion;
     @JsonIgnore
@@ -63,12 +66,17 @@ public class Product {
     public Product() {}
 
     public Product(String nombre, String categoria, String tienda, BigDecimal precio, String imagen, String url, String claveComparable, String origen) {
+        this(nombre, categoria, tienda, precio, imagen, url, "UN", claveComparable, origen);
+    }
+
+    public Product(String nombre, String categoria, String tienda, BigDecimal precio, String imagen, String url, String unidadPrecio, String claveComparable, String origen) {
         this.nombre = nombre;
         this.categoria = categoria;
         this.tienda = tienda;
         this.precio = precio;
         this.imagen = imagen;
         this.url = url;
+        this.unidadPrecio = unidadPrecio;
         this.claveComparable = claveComparable;
         this.origen = origen;
     }
@@ -77,7 +85,8 @@ public class Product {
     @PreUpdate
     public void preparar() {
         if (claveComparable == null || claveComparable.isBlank()) claveComparable = ProductComparisonKey.fromName(nombre);
-        if (origen == null || origen.isBlank()) origen = "DEMO";
+        if (origen == null || origen.isBlank()) origen = "SCRAPING";
+        if (unidadPrecio == null || unidadPrecio.isBlank()) unidadPrecio = "UN";
     }
 
     public Integer getId() { return id; }
@@ -94,6 +103,8 @@ public class Product {
     public void setImagen(String imagen) { this.imagen = imagen; }
     public String getUrl() { return url; }
     public void setUrl(String url) { this.url = url; }
+    public String getUnidadPrecio() { return unidadPrecio; }
+    public void setUnidadPrecio(String unidadPrecio) { this.unidadPrecio = unidadPrecio; }
     public String getClaveComparable() { return claveComparable; }
     public void setClaveComparable(String claveComparable) { this.claveComparable = claveComparable; }
     public String getOrigen() { return origen; }
