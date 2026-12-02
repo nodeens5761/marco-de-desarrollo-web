@@ -24,3 +24,4 @@ public class AdminController {
                 "SELECT numero,nombre_cliente,correo,total,estado,fecha_entrega,created_at FROM pedidos ORDER BY created_at DESC");
     }
 }
+
