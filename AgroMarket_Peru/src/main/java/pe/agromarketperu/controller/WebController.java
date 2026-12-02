@@ -6,6 +6,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import pe.agromarketperu.dto.ProductGroup;
 import pe.agromarketperu.model.Product;
 import pe.agromarketperu.service.ProductService;
 
@@ -19,8 +20,7 @@ public class WebController {
 
     @GetMapping({"/", "/index.html"})
     public String home(Model model) {
-        model.addAttribute("productos", products.all().stream().sorted(Comparator.comparing(Product::getPrecio)).limit(3).toList());
-        model.addAttribute("ultimaActualizacion", products.all().stream().map(Product::getFechaActualizacion).filter(java.util.Objects::nonNull).max(Comparator.naturalOrder()).orElse(null));
+        model.addAttribute("destacados", products.groups().stream().filter(g -> g.getOfertas().size() > 1).sorted(Comparator.comparing(ProductGroup::getAhorro).reversed()).limit(8).toList());
         return "index";
     }
 
